@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>登录 - 阳台植物监测系统</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <style>
+    body { display: flex; align-items: center; justify-content: center; min-height: 100vh; background: #0f172a; }
+    .login-box {
+      background: #1e2937;
+      padding: 2.5rem 2rem;
+      border-radius: 16px;
+      width: 100%;
+      max-width: 360px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+    }
+    .login-box h1 { margin: 0 0 1.5rem; text-align: center; color: #e0f0ff; font-size: 1.5rem; }
+    .form-group { margin-bottom: 1rem; }
+    label { display: block; margin-bottom: 0.35rem; color: #94a3b8; font-size: 0.9rem; }
+    input {
+      width: 100%; padding: 0.75rem; border: 1px solid #334155;
+      border-radius: 8px; background: #0f172a; color: #e0f0ff; font-size: 1rem;
+    }
+    input:focus { outline: none; border-color: #3b82f6; }
+    .btn { width: 100%; margin-top: 0.5rem; }
+    .error { color: #f87171; font-size: 0.85rem; margin-top: 0.5rem; text-align: center; }
+    .hint { font-size: 0.75rem; color: #64748b; text-align: center; margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <div class="login-box">
+    <h1>🌱 阳台植物监测</h1>
+    <form method="post" action="{{ url_for('do_login') }}">
+      <div class="form-group">
+        <label for="username">用户名</label>
+        <input type="text" id="username" name="username" required autofocus>
+      </div>
+      <div class="form-group">
+        <label for="password">密码</label>
+        <input type="password" id="password" name="password" required>
+      </div>
+      <button type="submit" class="btn btn-primary">登录</button>
+    </form>
+    {% if error %}
+      <div class="error">{{ error }}</div>
+    {% endif %}
+    <div class="hint">默认账号: admin / change-me<br>生产环境请设置 PLANT_USER / PLANT_PASSWORD 环境变量</div>
+  </div>
+</body>
+</html>

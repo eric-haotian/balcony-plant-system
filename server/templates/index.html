@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>阳台植物监测 · Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="container">
+    <!-- 顶部导航 -->
+    <header class="header">
+      <div class="header-left">
+        <h1>🌱 阳台植物监测与浇水系统</h1>
+        <span class="subtitle">本地 Dashboard · 127.0.0.1:8080</span>
+      </div>
+      <div class="header-right">
+        <div id="conn-status" class="status-pill offline">离线</div>
+        <a href="/logout" class="btn btn-ghost">退出登录</a>
+      </div>
+    </header>
+
+    <!-- 当前数据卡片 -->
+    <section class="section">
+      <h2>实时状态 <span id="last-update" class="muted"></span></h2>
+      <div class="cards">
+        <!-- 土壤湿度 -->
+        <div class="card">
+          <div class="card-title">土壤湿度</div>
+          <div class="soil-grid">
+            <div class="soil-item">
+              <div class="label">1号盆</div>
+              <div class="value" id="s1-val">--</div>
+              <div class="bar"><div class="bar-fill" id="s1-bar" style="width:0%"></div></div>
+            </div>
+            <div class="soil-item">
+              <div class="label">2号盆</div>
+              <div class="value" id="s2-val">--</div>
+              <div class="bar"><div class="bar-fill" id="s2-bar" style="width:0%"></div></div>
+            </div>
+            <div class="soil-item">
+              <div class="label">3号盆</div>
+              <div class="value" id="s3-val">--</div>
+              <div class="bar"><div class="bar-fill" id="s3-bar" style="width:0%"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 环境 -->
+        <div class="card">
+          <div class="card-title">空气环境</div>
+          <div class="env-grid">
+            <div class="env-item">
+              <div class="label">温度</div>
+              <div class="value big" id="t-val">--</div>
+              <div class="unit">℃</div>
+            </div>
+            <div class="env-item">
+              <div class="label">湿度</div>
+              <div class="value big" id="rh-val">--</div>
+              <div class="unit">%</div>
+            </div>
+            <div class="env-item">
+              <div class="label">光照</div>
+              <div class="value big" id="lux-val">--</div>
+              <div class="unit">lux</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 水泵状态 -->
+        <div class="card">
+          <div class="card-title">水泵状态</div>
+          <div class="pump-status">
+            <div id="pump-indicator" class="pump-indicator off">
+              <span class="icon">💧</span>
+              <span id="pump-text">已关闭</span>
+            </div>
+            <div class="pump-meta">
+              <div>Arduino 独立安全控制</div>
+              <div class="muted small">单次 ≤10s / 间隔 ≥10min</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 手动控制 -->
+    <section class="section">
+      <h2>手动浇水控制</h2>
+      <div class="control-bar">
+        <button class="btn btn-primary btn-large" onclick="doWater(5)">浇水 5 秒</button>
+        <button class="btn btn-primary btn-large" onclick="doWater(10)">浇水 10 秒</button>
+        <button class="btn btn-danger btn-large" onclick="doStop()">立即停止</button>
+        <span id="control-result" class="control-result"></span>
+      </div>
+      <div class="note">所有控制指令发送给 Arduino，由 Arduino 安全模块最终决策（防频繁、超时、异常等）。</div>
+    </section>
+
+    <!-- 历史曲线 -->
+    <section class="section">
+      <h2>最近 24 小时趋势
+        <select id="history-range" onchange="loadHistory()">
+          <option value="6">最近 6 小时</option>
+          <option value="24" selected>最近 24 小时</option>
+          <option value="48">最近 48 小时</option>
+        </select>
+      </h2>
+      <div class="chart-container">
+        <canvas id="trend-chart"></canvas>
+      </div>
+      <div class="chart-legend">
+        <span class="legend-item"><span class="dot s1"></span> 土壤1</span>
+        <span class="legend-item"><span class="dot s2"></span> 土壤2</span>
+        <span class="legend-item"><span class="dot s3"></span> 土壤3</span>
+        <span class="legend-item"><span class="dot t"></span> 温度</span>
+        <span class="legend-item"><span class="dot rh"></span> 湿度</span>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>数据每 5 秒自动刷新 · Arduino 每 5 秒主动上报</span>
+      <span class="right">plant.haotianblog.com（通过 Cloudflare Tunnel）</span>
+    </footer>
+  </div>
+
+  <script>
+    let trendChart = null;
+    let statusTimer = null;
+    let lastData = null;
+
+    function setConnStatus(connected, lastUpdate) {
+      const el = document.getElementById('conn-status');
+      if (connected) {
+        el.textContent = '已连接';
+        el.className = 'status-pill online';
+      } else {
+        el.textContent = '离线';
+        el.className = 'status-pill offline';
+      }
+    }
+
+    function updateCards(data) {
+      // 土壤
+      const s1 = data.s1 ?? 0;
+      const s2 = data.s2 ?? 0;
+      const s3 = data.s3 ?? 0;
+      document.getElementById('s1-val').textContent = s1 + '%';
+      document.getElementById('s2-val').textContent = s2 + '%';
+      document.getElementById('s3-val').textContent = s3 + '%';
+      document.getElementById('s1-bar').style.width = Math.min(100, Math.max(0, s1)) + '%';
+      document.getElementById('s2-bar').style.width = Math.min(100, Math.max(0, s2)) + '%';
+      document.getElementById('s3-bar').style.width = Math.min(100, Math.max(0, s3)) + '%';
+
+      // 环境
+      document.getElementById('t-val').textContent = (data.t ?? 0).toFixed(1);
+      document.getElementById('rh-val').textContent = (data.rh ?? 0).toFixed(1);
+      document.getElementById('lux-val').textContent = (data.lux ?? 0);
+
+      // 水泵
+      const pumpEl = document.getElementById('pump-indicator');
+      const pumpText = document.getElementById('pump-text');
+      if (data.pump === 1) {
+        pumpEl.className = 'pump-indicator on';
+        pumpText.textContent = '运行中';
+      } else {
+        pumpEl.className = 'pump-indicator off';
+        pumpText.textContent = '已关闭';
+      }
+
+      // 更新时间
+      const updateEl = document.getElementById('last-update');
+      updateEl.textContent = data.last_update ? ('更新于 ' + data.last_update) : '';
+    }
+
+    async function fetchStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        lastData = data;
+        updateCards(data);
+        setConnStatus(data.connected, data.last_update);
+
+        // 如果离线，仍然显示上次数据（last known）
+        if (!data.connected) {
+          document.getElementById('last-update').textContent = '离线 - 最后 ' + (data.last_update || '未知');
+        }
+      } catch (e) {
+        setConnStatus(false, null);
+        console.error('status fetch failed', e);
+      }
+    }
+
+    async function loadHistory() {
+      const hours = parseInt(document.getElementById('history-range').value) || 24;
+      try {
+        const res = await fetch('/api/history?hours=' + hours);
+        const payload = await res.json();
+        renderChart(payload.data || []);
+      } catch (e) {
+        console.error('history load failed', e);
+      }
+    }
+
+    function renderChart(rows) {
+      const ctx = document.getElementById('trend-chart');
+      if (trendChart) {
+        trendChart.destroy();
+      }
+
+      if (!rows.length) {
+        // 空数据占位
+        ctx.parentElement.innerHTML = '<div class="empty-chart">暂无历史数据（等待 Arduino 上报）</div>';
+        return;
+      }
+
+      // 准备数据
+      const labels = rows.map(r => {
+        const d = new Date(r.ts * 1000);
+        return d.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
+      });
+
+      const s1Data = rows.map(r => r.s1);
+      const s2Data = rows.map(r => r.s2);
+      const s3Data = rows.map(r => r.s3);
+      const tData = rows.map(r => r.t);
+      const rhData = rows.map(r => r.rh);
+
+      trendChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [
+            { label: '土壤1 (%)', data: s1Data, borderColor: '#22c55e', borderWidth: 2, tension: 0.2, yAxisID: 'y', pointRadius: 0 },
+            { label: '土壤2 (%)', data: s2Data, borderColor: '#eab308', borderWidth: 2, tension: 0.2, yAxisID: 'y', pointRadius: 0 },
+            { label: '土壤3 (%)', data: s3Data, borderColor: '#f97316', borderWidth: 2, tension: 0.2, yAxisID: 'y', pointRadius: 0 },
+            { label: '温度 (℃)', data: tData, borderColor: '#ef4444', borderWidth: 1.5, tension: 0.3, yAxisID: 'y1', pointRadius: 0 },
+            { label: '湿度 (%)', data: rhData, borderColor: '#3b82f6', borderWidth: 1.5, tension: 0.3, yAxisID: 'y1', pointRadius: 0 },
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: {
+            x: { grid: { color: '#334155' }, ticks: { color: '#64748b', maxTicksLimit: 12 } },
+            y: { type: 'linear', position: 'left', min: 0, max: 100, grid: { color: '#334155' }, ticks: { color: '#64748b' } },
+            y1: { type: 'linear', position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false }, ticks: { color: '#64748b' } }
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: { mode: 'index' }
+          }
+        }
+      });
+    }
+
+    async function doWater(seconds) {
+      const resultEl = document.getElementById('control-result');
+      resultEl.textContent = '发送中...';
+      resultEl.className = 'control-result pending';
+
+      try {
+        const res = await fetch('/api/water', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ seconds })
+        });
+        const data = await res.json();
+        const ok = data.ok;
+        resultEl.textContent = (ok ? '✓ ' : '✗ ') + data.reply;
+        resultEl.className = 'control-result ' + (ok ? 'success' : 'error');
+
+        // 成功后马上刷新状态
+        setTimeout(fetchStatus, 800);
+      } catch (e) {
+        resultEl.textContent = '请求失败: ' + e.message;
+        resultEl.className = 'control-result error';
+      }
+
+      // 5秒后清除提示
+      setTimeout(() => {
+        resultEl.textContent = '';
+        resultEl.className = 'control-result';
+      }, 5500);
+    }
+
+    async function doStop() {
+      const resultEl = document.getElementById('control-result');
+      resultEl.textContent = '发送停止...';
+      resultEl.className = 'control-result pending';
+
+      try {
+        const res = await fetch('/api/stop', { method: 'POST' });
+        const data = await res.json();
+        resultEl.textContent = (data.ok ? '✓ ' : '✗ ') + data.reply;
+        resultEl.className = 'control-result ' + (data.ok ? 'success' : 'error');
+        setTimeout(fetchStatus, 600);
+      } catch (e) {
+        resultEl.textContent = '请求失败';
+        resultEl.className = 'control-result error';
+      }
+      setTimeout(() => { resultEl.textContent = ''; resultEl.className = ''; }, 5000);
+    }
+
+    // 定时刷新实时状态
+    function startPolling() {
+      if (statusTimer) clearInterval(statusTimer);
+      statusTimer = setInterval(fetchStatus, 4500); // ~每4.5秒
+    }
+
+    // 初始化
+    async function init() {
+      await fetchStatus();
+      await loadHistory();
+      startPolling();
+
+      // 每 60s 刷新一次历史曲线（避免过于频繁）
+      setInterval(loadHistory, 60000);
+
+      // 键盘快捷键提示（可选）
+      console.log('%c[Plant] Dashboard ready. 快捷键: 5=浇5s, 0=停止', 'color:#64748b');
+      document.addEventListener('keydown', (e) => {
+        if (e.key === '5') doWater(5);
+        if (e.key === '0') doStop();
+      });
+    }
+
+    window.addEventListener('load', init);
+  </script>
+</body>
+</html>
