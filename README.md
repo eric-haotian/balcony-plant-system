@@ -7,7 +7,7 @@
 - **上位机**：Python + Flask (Web Dashboard)
 - **下位机**：Arduino Nano（独立安全判断，绝不让上位机直接控制水泵）
 - **后续扩展**：预留液位 + 漏水传感器接口
-- **外网访问**：通过 Cloudflare Tunnel 映射到 `plant.haotianblog.com`
+- **外网访问**：通过 Cloudflare Tunnel 映射到你的域名（如 `plant.example.com`）
 
 ## 硬件结构
 
@@ -332,7 +332,7 @@ sudo apt install -y cloudflared
 ```bash
 cloudflared tunnel login
 cloudflared tunnel create plant-monitor
-cloudflared tunnel route dns plant-monitor plant.haotianblog.com
+cloudflared tunnel route dns plant-monitor plant.example.com
 cloudflared tunnel run --url http://127.0.0.1:8080 plant-monitor
 ```
 
