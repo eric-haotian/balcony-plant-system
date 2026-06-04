@@ -164,80 +164,190 @@ plant/
 └── .gitignore
 ```
 
-## 快速开始
+## Ubuntu 24.04 工控机部署指南（推荐）
 
-### 1. 安装 Python 依赖
+上位机是 Ubuntu 24.04（或 24.10），以下是针对 Ubuntu 的完整适配步骤。
+
+### 0. 准备工作（强烈建议先做）
+
+```bash
+# 更新系统
+sudo apt update && sudo apt upgrade -y
+
+# 安装必要工具（Python venv + 串口调试）
+sudo apt install -y python3-venv python3-pip python3-serial minicom
+
+# 查看当前用户所属组（后面会用到）
+groups
+```
+
+### 1. 给当前用户添加串口权限（最重要！）
+
+Ubuntu 24.04 上访问 `/dev/ttyUSB0` 或 `/dev/ttyACM0` **必须** 属于 `dialout` 组，否则会出现 `Permission denied`。
+
+```bash
+sudo usermod -aG dialout $USER
+```
+
+**执行完后必须完全退出登录并重新登录**（ssh 的话重新 ssh 一次，或者重启工控机）。
+
+验证是否生效：
+```bash
+groups | grep dialout
+# 应该能看到 dialout
+```
+
+常见串口设备：
+- CH340/CP2102 等克隆芯片 → 通常是 `/dev/ttyUSB0`
+- 某些 Arduino Nano 官方或 CDC 设备 → `/dev/ttyACM0`
+
+查看当前可用串口：
+```bash
+ls -l /dev/ttyUSB* /dev/ttyACM* 2>/dev/null || echo "暂无"
+dmesg | grep -i tty | tail -10
+lsusb
+```
+
+### 2. 安装 Python 依赖
 
 ```bash
 cd server
 python3 -m venv venv
-source venv/bin/activate          # Windows: venv\Scripts\activate
+source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. 上传 Arduino 程序
+### 3. 上传 Arduino 程序（在你的开发电脑或工控机上均可）
 
-1. 用 Arduino IDE 打开 `arduino/plant_controller/plant_controller.ino`
-2. 选择板子 **Arduino Nano**，处理器选 **ATmega328P (Old Bootloader)**（常见 Nano 老版本引导）
-3. 选择正确的串口
-4. 直接编译上传（**本版本无需安装任何额外 Arduino 库**，DHT11 使用内置软件时序读取）
+（步骤同下文“Arduino 上传”，此处不再重复）
 
-首次上传后打开串口监视器（波特率 115200），应该能看到每 5 秒类似下面的行：
+上传后在工控机上可以用 `minicom` 快速验证：
 
+```bash
+# 替换成你的实际串口
+sudo minicom -D /dev/ttyUSB0 -b 115200
+# 按 Ctrl+A 然后 Z 进入菜单，设置本地回显等
+# 应该能看到 DATA,... 行
+# 退出：Ctrl+A 然后 X
 ```
-DATA,S1=45,S2=62,S3=38,T=25.3,RH=61.0,LUX=712,PUMP=0
-```
 
-- LUX 现在是光照 AO 原始值（0~1023）
-- 第一次 DHT11 读取有时会失败（显示 T=0,RH=0），属于正常，后面会稳定
-- 可通过旋转土壤/光照模块上的蓝色电位器观察 DO 状态变化（不影响百分比）
-
-**接线检查重点**：
-- DHT11 DATA (D6) 必须有上拉电阻到 5V
-- 所有传感器 GND 共地
-- 继电器模块 VCC/GND/IN 正确（IN 接 D8），水泵走继电器常开触点 + 独立 5V 电源路径
-
-### 3. 运行上位机
+### 4. 运行上位机（推荐方式）
 
 ```bash
 cd server
-# 推荐方式（设置环境变量）
+source venv/bin/activate
+
+# 方式一：显式指定串口（最稳妥）
 SERIAL_PORT=/dev/ttyUSB0 \
 PLANT_USER=admin \
-PLANT_PASSWORD=你的强密码 \
+PLANT_PASSWORD=请修改为强密码 \
+python app.py
+
+# 方式二：让程序自动探测（需 dialout 权限已生效）
+SERIAL_PORT= \
+PLANT_USER=admin \
+PLANT_PASSWORD=请修改为强密码 \
 python app.py
 ```
 
-常用环境变量：
-- `SERIAL_PORT`：指定串口（macOS 常为 `/dev/tty.usbserial-XXXX` 或 `/dev/ttyUSB0`）
+程序启动时会打印 Linux 检测信息和候选串口。
+
+访问 http://127.0.0.1:8080 登录即可看到 Dashboard。
+
+### 5. 配置为 systemd 服务（后台常驻，推荐生产用法）
+
+创建服务文件：
+
+```bash
+sudo tee /etc/systemd/system/plant-monitor.service > /dev/null << 'EOF'
+[Unit]
+Description=Plant Balcony Monitor Server
+After=network.target
+
+[Service]
+Type=simple
+User=你的用户名          # ← 改成你的 Ubuntu 用户名
+WorkingDirectory=/home/你的用户名/plant/server     # ← 改成实际路径
+Environment="SERIAL_PORT=/dev/ttyUSB0"
+Environment="PLANT_USER=admin"
+Environment="PLANT_PASSWORD=你的强密码"
+Environment="WEB_HOST=127.0.0.1"
+Environment="WEB_PORT=8080"
+ExecStart=/home/你的用户名/plant/server/venv/bin/python app.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+```
+
+然后启用：
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable plant-monitor
+sudo systemctl start plant-monitor
+sudo systemctl status plant-monitor
+```
+
+查看日志：
+```bash
+journalctl -u plant-monitor -f
+```
+
+### 6. 配置 Cloudflare Tunnel（外网）
+
+Ubuntu 推荐使用官方 deb 或二进制：
+
+```bash
+# 方式一：官方仓库（推荐）
+curl -L https://pkg.cloudflare.com/cloudflared-pubkey.gpg | sudo gpg --dearmor -o /usr/share/keyrings/cloudflare-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/cloudflare-archive-keyring.gpg] https://pkg.cloudflare.com/cloudflared $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflared.list
+sudo apt update
+sudo apt install -y cloudflared
+```
+
+创建 tunnel 并运行（或同样做成 systemd 服务）。
+
+---
+
+访问：http://127.0.0.1:8080 （或通过 Cloudflare Tunnel 映射后的域名）
+
+常用环境变量（所有系统通用）：
+- `SERIAL_PORT`：显式指定串口（Ubuntu 推荐 `/dev/ttyUSB0` 或 `/dev/ttyACM0`）
 - `SERIAL_BAUD`：默认 115200
 - `WEB_HOST` / `WEB_PORT`：默认 `127.0.0.1:8080`
 - `PLANT_USER` / `PLANT_PASSWORD`：登录账号（**必须修改默认密码**）
 
 程序会自动尝试发现串口（如果没指定 `SERIAL_PORT`）。
 
-访问：http://127.0.0.1:8080
+### 7. 配置 Cloudflare Tunnel（外网访问）
 
-### 4. 配置 Cloudflare Tunnel（外网访问）
+详见上面「Ubuntu 24.04 工控机部署指南」第 6 步。
 
-1. 安装 `cloudflared`
-2. 登录并创建 Tunnel：
-   ```bash
-   cloudflared tunnel login
-   cloudflared tunnel create plant-monitor
-   cloudflared tunnel route dns plant-monitor plant.haotianblog.com
-   ```
-3. 运行（推荐用 systemd / launchd）：
-   ```bash
-   cloudflared tunnel run --url http://127.0.0.1:8080 plant-monitor
-   ```
-4. 即可通过 `https://plant.haotianblog.com` 访问（注意仍受登录保护）
+经典命令（通用）：
+```bash
+cloudflared tunnel login
+cloudflared tunnel create plant-monitor
+cloudflared tunnel route dns plant-monitor plant.haotianblog.com
+cloudflared tunnel run --url http://127.0.0.1:8080 plant-monitor
+```
 
 ## 常见问题
 
-**Q: 串口打不开 / 权限拒绝？**
-- Linux/macOS：`sudo usermod -aG dialout $USER` 然后重新登录
-- macOS 可能需要允许「输入监控」权限
+**Q: 串口打不开 / 权限拒绝？（Ubuntu 最常见）**
+- 必须执行：`sudo usermod -aG dialout $USER`
+- **执行后必须完全退出登录并重新登录**（ssh 也要重新连）
+- 验证：`groups | grep dialout`
+- 详细步骤见上方「Ubuntu 24.04 工控机部署指南」第 1 步
+- 其他 Linux/macOS 类似，但 Ubuntu 24.04 权限管理更严格
+
+**快速查看串口**：
+```bash
+ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null
+dmesg | grep -i "tty\|usb" | tail -5
+```
 
 **Q: 土壤湿度一直是 0% 或 100%？**
 - 必须重新标定 `DRY` / `WET` 值（见上文）

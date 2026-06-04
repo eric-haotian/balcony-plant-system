@@ -7,11 +7,19 @@ plant server - 阳台植物监测与自动浇水上位机
 - 简单登录保护 (PLANT_USER / PLANT_PASSWORD)
 - 所有浇水控制必须经过 Arduino 安全判断
 
-运行：
+运行（Ubuntu 推荐）：
   cd server
+  python3 -m venv venv
+  source venv/bin/activate
   pip install -r requirements.txt
-  PLANT_USER=admin PLANT_PASSWORD=yourpass python app.py
-  或设置 SERIAL_PORT=/dev/ttyUSB0
+
+  # 显式指定串口（强烈推荐）
+  SERIAL_PORT=/dev/ttyUSB0 \
+  PLANT_USER=admin \
+  PLANT_PASSWORD=你的强密码 \
+  python app.py
+
+  # 或让程序自动探测（需先解决 dialout 权限）
 """
 
 import os
@@ -22,6 +30,7 @@ import threading
 import queue
 import json
 import datetime
+import platform
 from dataclasses import dataclass, asdict
 from typing import Optional, Dict, Any, List
 
@@ -166,24 +175,54 @@ def query_history(hours: int = 24) -> List[Dict[str, Any]]:
 
 # ==================== 串口处理 ====================
 def find_serial_port() -> Optional[str]:
-    """尝试自动发现可能的 Arduino / USB 串口"""
+    """尝试自动发现可能的 Arduino / USB 串口（针对 Ubuntu/Linux 优化）"""
     ports = list_ports.comports()
+    if not ports:
+        return None
+
     candidates = []
+    linux_ttyacm = []
+    linux_ttyusb = []
+
     for p in ports:
         desc = (p.description or "").lower()
         dev = (p.device or "").lower()
-        # 常见 Arduino / CH340 / CP210x / FTDI
-        if any(k in desc for k in ["arduino", "nano", "ch340", "cp210", "ftdi", "usb serial"]):
+
+        # 常见 Arduino Nano 克隆（CH340、CP210x 等在 Ubuntu 上非常普遍）
+        is_arduino_like = any(k in desc for k in [
+            "arduino", "nano", "ch340", "cp210", "ftdi",
+            "usb serial", "silicon labs", "prolific", "wch"
+        ])
+
+        is_linux_acm = "ttyacm" in dev      # 常用于 CDC ACM 设备
+        is_linux_usb = "ttyusb" in dev      # CH340/CP2102 等最常见
+
+        if is_arduino_like:
             candidates.append(p.device)
-        elif "ttyusb" in dev or "ttyacm" in dev or "cu.usb" in dev:
+        elif is_linux_acm:
+            linux_ttyacm.append(p.device)
+        elif is_linux_usb:
+            linux_ttyusb.append(p.device)
+        elif "cu.usb" in dev or "cu.wch" in dev:  # macOS
             candidates.append(p.device)
+
+    # Ubuntu/Linux 优先级：ttyACM（更标准） > ttyUSB（克隆芯片常见）
+    if linux_ttyacm:
+        candidates.extend(sorted(linux_ttyacm))
+    if linux_ttyusb:
+        candidates.extend(sorted(linux_ttyusb))
+
     if candidates:
-        print(f"[SERIAL] Auto-detected candidates: {candidates}")
-        return candidates[0]
-    if ports:
-        print(f"[SERIAL] No strong candidate, first port: {ports[0].device}")
-        return ports[0].device
-    return None
+        # 去重并保持顺序
+        seen = set()
+        unique = [c for c in candidates if not (c in seen or seen.add(c))]
+        print(f"[SERIAL] Auto-detected candidates: {unique}")
+        return unique[0]
+
+    # 最后兜底
+    first = ports[0].device
+    print(f"[SERIAL] No strong Arduino-like candidate, using first available port: {first}")
+    return first
 
 def parse_data_line(line: str) -> Optional[Dict[str, Any]]:
     """解析 DATA,S1=34,S2=48,... 行"""
@@ -302,10 +341,18 @@ def serial_worker():
                     time.sleep(0.1)
 
         except serial.SerialException as e:
-            print(f"[SERIAL] Failed to open {port}: {e}")
+            err_msg = str(e)
+            print(f"[SERIAL] Failed to open {port}: {err_msg}")
             with latest_lock:
                 latest.connected = False
-                latest.last_error = str(e)
+                latest.last_error = err_msg
+
+            # Ubuntu 24.04 常见权限问题提示
+            if platform.system() == "Linux" and ("permission" in err_msg.lower() or "denied" in err_msg.lower()):
+                print("[SERIAL][Ubuntu] 权限被拒绝！请执行以下命令，然后**完全退出登录并重新登录**：")
+                print("    sudo usermod -aG dialout $USER")
+                print("    # 然后 logout / 重新 ssh 登录，或重启工控机")
+                print("    # 生效后可以用 'groups' 命令确认自己是否在 dialout 组")
         except Exception as e:
             print(f"[SERIAL] Worker error: {e}")
             with latest_lock:
@@ -504,6 +551,13 @@ def main():
     if PLANT_PASSWORD == DEFAULT_PASS:
         print("!!! WARNING: Using default password 'change-me'. Set PLANT_PASSWORD env var !!!")
     print(f"Serial: {SERIAL_PORT or 'auto-detect'} @ {SERIAL_BAUD}")
+
+    if platform.system() == "Linux":
+        print("检测到 Linux (Ubuntu) 系统")
+        print("  推荐显式指定串口：SERIAL_PORT=/dev/ttyUSB0 或 /dev/ttyACM0")
+        print("  权限问题请参考 README『Ubuntu 24.04 专用部署』章节")
+        print("  当前用户必须属于 dialout 组才能访问串口")
+
     print("=" * 50)
 
     init_db()
