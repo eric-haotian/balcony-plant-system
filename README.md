@@ -1,6 +1,6 @@
 # 阳台植物监测与自动浇水控制系统
 
-[![GitHub](https://img.shields.io/badge/GitHub-zhonghaotian%2Fbalcony--plant--system-blue?logo=github)](https://github.com/zhonghaotian/balcony-plant-system)
+[![GitHub](https://img.shields.io/badge/GitHub-zhonghaotian%2Fbalcony-plant-system-blue?logo=github)](https://github.com/zhonghaotian/balcony-plant-system)
 
 完整的一套「上位机 + Arduino 下位机」方案，用于阳台/室内多盆植物的土壤湿度（带 AO+DO）、光照（带 AO+DO）、温湿度（DHT11）监测，并通过继电器安全控制 USB 水泵自动/手动浇水。
 
